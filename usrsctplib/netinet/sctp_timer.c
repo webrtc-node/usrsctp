@@ -993,15 +993,8 @@ sctp_t3rxt_timer(struct sctp_inpcb *inp,
 		/* C3. See if we need to send a Fwd-TSN */
 		if (SCTP_TSN_GT(stcb->asoc.advanced_peer_ack_point, stcb->asoc.last_acked_seq)) {
 			send_forward_tsn(stcb, &stcb->asoc);
-			for (; lchk != NULL; lchk = TAILQ_NEXT(lchk, sctp_next)) {
-				if (lchk->whoTo != NULL) {
-					break;
-				}
-			}
-			if (lchk != NULL) {
-				/* Assure a timer is up */
-				sctp_timer_start(SCTP_TIMER_TYPE_SEND, stcb->sctp_ep, stcb, lchk->whoTo);
-			}
+			/* Assure a timer is up */
+			sctp_start_fwd_tsn_timer(stcb, lchk);
 		}
 	}
 	if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_CWND_MONITOR_ENABLE) {

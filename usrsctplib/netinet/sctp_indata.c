@@ -3891,6 +3891,36 @@ sctp_try_advance_peer_ack_point(struct sctp_tcb *stcb,
 	return (a_adv);
 }
 
+/*
+ * Start the timer which repeats a lost FORWARD-TSN. chk is the last skipped
+ * chunk, as returned by sctp_try_advance_peer_ack_point().
+ */
+void
+sctp_start_fwd_tsn_timer(struct sctp_tcb *stcb, struct sctp_tmit_chunk *chk)
+{
+	struct sctp_association *asoc;
+	struct sctp_nets *net;
+
+	asoc = &stcb->asoc;
+	for (; chk != NULL; chk = TAILQ_NEXT(chk, sctp_next)) {
+		if (chk->whoTo != NULL) {
+			break;
+		}
+	}
+	if (chk != NULL) {
+		net = chk->whoTo;
+	} else if (SCTP_TSN_GT(asoc->advanced_peer_ack_point, asoc->last_acked_seq)) {
+		/*
+		 * The last chunk only holds the TSN for the rest of a
+		 * message which was abandoned before all of it was sent.
+		 */
+		net = (asoc->alternate != NULL) ? asoc->alternate : asoc->primary_destination;
+	} else {
+		return;
+	}
+	sctp_timer_start(SCTP_TIMER_TYPE_SEND, stcb->sctp_ep, stcb, net);
+}
+
 static int
 sctp_fs_audit(struct sctp_association *asoc)
 {
@@ -4473,16 +4503,8 @@ again:
 				}
 			}
 		}
-		for (; lchk != NULL; lchk = TAILQ_NEXT(lchk, sctp_next)) {
-			if (lchk->whoTo != NULL) {
-				break;
-			}
-		}
-		if (lchk != NULL) {
-			/* Assure a timer is up */
-			sctp_timer_start(SCTP_TIMER_TYPE_SEND,
-			                 stcb->sctp_ep, stcb, lchk->whoTo);
-		}
+		/* Assure a timer is up */
+		sctp_start_fwd_tsn_timer(stcb, lchk);
 	}
 	if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_SACK_RWND_LOGGING_ENABLE) {
 		sctp_misc_ints(SCTP_SACK_RWND_UPDATE,
@@ -5331,16 +5353,8 @@ again:
 				}
 			}
 		}
-		for (; lchk != NULL; lchk = TAILQ_NEXT(lchk, sctp_next)) {
-			if (lchk->whoTo != NULL) {
-				break;
-			}
-		}
-		if (lchk != NULL) {
-			/* Assure a timer is up */
-			sctp_timer_start(SCTP_TIMER_TYPE_SEND,
-			                 stcb->sctp_ep, stcb, lchk->whoTo);
-		}
+		/* Assure a timer is up */
+		sctp_start_fwd_tsn_timer(stcb, lchk);
 	}
 	if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_SACK_RWND_LOGGING_ENABLE) {
 		sctp_misc_ints(SCTP_SACK_RWND_UPDATE,
