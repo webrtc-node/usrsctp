@@ -1712,6 +1712,84 @@ sctp_find_reasm_entry(struct sctp_stream_in *strm, uint32_t mid, int ordered, in
 	return (control);
 }
 
+/*
+ * Deliver the messages which were held back because of an incoming stream
+ * reset, up to and including the given TSN.
+ */
+static void
+sctp_release_held_data(struct sctp_tcb *stcb, uint32_t tsn, int *abort_flag)
+{
+	struct sctp_association *asoc;
+	struct sctp_queued_to_read *control, *ncontrol;
+	struct sctp_stream_in *strm;
+	int need_reasm_check;
+
+	asoc = &stcb->asoc;
+	TAILQ_FOREACH_SAFE(control, &asoc->pending_reply_queue, next, ncontrol) {
+		if (SCTP_TSN_GT(control->sinfo_tsn, tsn)) {
+			break;
+		}
+		strm = &asoc->strmin[control->sinfo_stream];
+		if ((control->sinfo_flags >> 8) & SCTP_DATA_UNORDERED) {
+			/* Its MID says nothing about the ordered messages. */
+			TAILQ_REMOVE(&asoc->pending_reply_queue, control, next);
+			sctp_mark_non_revokable(asoc, control->sinfo_tsn);
+			sctp_add_to_readq(stcb->sctp_ep, stcb,
+			                  control,
+			                  &stcb->sctp_socket->so_rcv, 1,
+			                  SCTP_READ_LOCK_NOT_HELD, SCTP_SO_NOT_LOCKED);
+			continue;
+		}
+		if (!TAILQ_EMPTY(&asoc->resetHead) &&
+		    SCTP_MID_GE(asoc->idata_supported, strm->last_mid_delivered, control->mid)) {
+			/* Sent after the reset of this stream, which comes first. */
+			continue;
+		}
+		TAILQ_REMOVE(&asoc->pending_reply_queue, control, next);
+		need_reasm_check = 0;
+		sctp_queue_data_to_stream(stcb, asoc, control, abort_flag, &need_reasm_check);
+		if (*abort_flag) {
+			return;
+		}
+		if (need_reasm_check) {
+			(void)sctp_deliver_reasm_check(stcb, asoc, strm, SCTP_READ_LOCK_NOT_HELD);
+		}
+	}
+}
+
+/*
+ * Perform the incoming stream resets which were waiting for TSNs that have
+ * arrived by now, and deliver the messages held back by them. This has to be
+ * called whenever the cumulative TSN may have moved: if the last missing TSN
+ * fills a gap, no other DATA chunk might follow.
+ */
+static void
+sctp_handle_deferred_stream_resets(struct sctp_tcb *stcb, int *abort_flag)
+{
+	struct sctp_association *asoc;
+	struct sctp_stream_reset_list *liste;
+	struct sctp_queued_to_read *last;
+
+	asoc = &stcb->asoc;
+	while (((liste = TAILQ_FIRST(&asoc->resetHead)) != NULL) &&
+	       SCTP_TSN_GE(asoc->cumulative_tsn, liste->tsn)) {
+		sctp_reset_in_stream(stcb, liste->number_entries, liste->list_of_streams);
+		TAILQ_REMOVE(&asoc->resetHead, liste, next_resp);
+		sctp_send_deferred_reset_response(stcb, liste, SCTP_STREAM_RESET_RESULT_PERFORMED);
+		SCTP_FREE(liste, SCTP_M_STRESET);
+		/*sa_ignore FREED_MEMORY*/
+		liste = TAILQ_FIRST(&asoc->resetHead);
+		last = TAILQ_LAST(&asoc->pending_reply_queue, sctp_readhead);
+		if (last == NULL) {
+			continue;
+		}
+		sctp_release_held_data(stcb, (liste != NULL) ? liste->tsn : last->sinfo_tsn, abort_flag);
+		if (*abort_flag) {
+			return;
+		}
+	}
+}
+
 static int
 sctp_process_a_data_chunk(struct sctp_tcb *stcb, struct sctp_association *asoc,
 			  struct mbuf **m, int offset,  int chk_length,
@@ -1719,7 +1797,6 @@ sctp_process_a_data_chunk(struct sctp_tcb *stcb, struct sctp_association *asoc,
 			  int *break_flag, int last_chunk, uint8_t chk_type)
 {
 	struct sctp_tmit_chunk *chk = NULL; /* make gcc happy */
-	struct sctp_stream_in *strm;
 	uint32_t tsn, fsn, gap, mid;
 	struct mbuf *dmbuf;
 	int the_len;
@@ -1727,7 +1804,7 @@ sctp_process_a_data_chunk(struct sctp_tcb *stcb, struct sctp_association *asoc,
 	uint16_t sid;
 	struct mbuf *op_err;
 	char msg[SCTP_DIAG_INFO_LEN];
-	struct sctp_queued_to_read *control, *ncontrol;
+	struct sctp_queued_to_read *control;
 	uint32_t ppid;
 	uint8_t chk_flags;
 	struct sctp_stream_reset_list *liste;
@@ -2340,56 +2417,9 @@ finish_express_del:
 		need_reasm_check = 0;
 	}
 	/* check the special flag for stream resets */
-	if (((liste = TAILQ_FIRST(&asoc->resetHead)) != NULL) &&
-	    SCTP_TSN_GE(asoc->cumulative_tsn, liste->tsn)) {
-		/*
-		 * we have finished working through the backlogged TSN's now
-		 * time to reset streams. 1: call reset function. 2: free
-		 * pending_reply space 3: distribute any chunks in
-		 * pending_reply_queue.
-		 */
-		sctp_reset_in_stream(stcb, liste->number_entries, liste->list_of_streams);
-		TAILQ_REMOVE(&asoc->resetHead, liste, next_resp);
-		sctp_send_deferred_reset_response(stcb, liste, SCTP_STREAM_RESET_RESULT_PERFORMED);
-		SCTP_FREE(liste, SCTP_M_STRESET);
-		/*sa_ignore FREED_MEMORY*/
-		liste = TAILQ_FIRST(&asoc->resetHead);
-		if (TAILQ_EMPTY(&asoc->resetHead)) {
-			/* All can be removed */
-			TAILQ_FOREACH_SAFE(control, &asoc->pending_reply_queue, next, ncontrol) {
-				TAILQ_REMOVE(&asoc->pending_reply_queue, control, next);
-				strm = &asoc->strmin[control->sinfo_stream];
-				sctp_queue_data_to_stream(stcb, asoc, control, abort_flag, &need_reasm_check);
-				if (*abort_flag) {
-					return (0);
-				}
-				if (need_reasm_check) {
-					(void)sctp_deliver_reasm_check(stcb, asoc, strm, SCTP_READ_LOCK_NOT_HELD);
-					need_reasm_check = 0;
-				}
-			}
-		} else {
-			TAILQ_FOREACH_SAFE(control, &asoc->pending_reply_queue, next, ncontrol) {
-				if (SCTP_TSN_GT(control->sinfo_tsn, liste->tsn)) {
-					break;
-				}
-				/*
-				 * if control->sinfo_tsn is <= liste->tsn we can
-				 * process it which is the NOT of
-				 * control->sinfo_tsn > liste->tsn
-				 */
-				TAILQ_REMOVE(&asoc->pending_reply_queue, control, next);
-				strm = &asoc->strmin[control->sinfo_stream];
-				sctp_queue_data_to_stream(stcb, asoc, control, abort_flag, &need_reasm_check);
-				if (*abort_flag) {
-					return (0);
-				}
-				if (need_reasm_check) {
-					(void)sctp_deliver_reasm_check(stcb, asoc, strm, SCTP_READ_LOCK_NOT_HELD);
-					need_reasm_check = 0;
-				}
-			}
-		}
+	sctp_handle_deferred_stream_resets(stcb, abort_flag);
+	if (*abort_flag) {
+		return (0);
 	}
 	return (1);
 }
@@ -2970,6 +3000,15 @@ sctp_process_data(struct mbuf **mm, int iphlen, int *offset, int length,
 	if (SCTP_GET_STATE(stcb) == SCTP_STATE_SHUTDOWN_SENT) {
 		/* Assure that we ack right away */
 		stcb->asoc.send_sack = 1;
+	}
+	if (!TAILQ_EMPTY(&stcb->asoc.resetHead)) {
+		/* A filled gap moves the cumulative TSN only here. */
+		abort_flag = 0;
+		sctp_slide_mapping_arrays(stcb);
+		sctp_handle_deferred_stream_resets(stcb, &abort_flag);
+		if (abort_flag) {
+			return (2);
+		}
 	}
 	/* Start a sack timer or QUEUE a SACK for sending */
 	sctp_sack_check(stcb, was_a_gap);
@@ -5684,6 +5723,14 @@ sctp_handle_forward_tsn(struct sctp_tcb *stcb,
 		}
 		SCTP_INP_READ_UNLOCK(stcb->sctp_ep);
 	}
+	/*
+	 * Messages held back by a stream reset precede the skipped ones, so
+	 * they have to be in their streams before the MIDs move.
+	 */
+	sctp_release_held_data(stcb, new_cum_tsn, abort_flag);
+	if (*abort_flag) {
+		return;
+	}
 	/*******************************************************/
 	/* 3. Update the PR-stream re-ordering queues and fix  */
 	/*    delivery issues as needed.                       */
@@ -5827,4 +5874,5 @@ sctp_handle_forward_tsn(struct sctp_tcb *stcb,
 	 * Now slide thing forward.
 	 */
 	sctp_slide_mapping_arrays(stcb);
+	sctp_handle_deferred_stream_resets(stcb, abort_flag);
 }
