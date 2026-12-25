@@ -75,6 +75,13 @@ uint32_t sctp_get_tick_count(void) {
 }
 
 /*
+ * Callouts are hashed by expiration tick, so that a tick only visits the ones
+ * which are due and the few which expire a multiple of the wheel size later.
+ */
+#define SCTP_CALLOUT_BUCKET(c_time) \
+	(&SCTP_BASE_INFO(callqueue)[(c_time) & (SCTP_CALLOUT_WHEEL_SIZE - 1)])
+
+/*
  * SCTP_TIMERQ_LOCK protects:
  * - SCTP_BASE_INFO(callqueue)
  * - sctp_os_timer_next: next timer to check
@@ -104,7 +111,7 @@ sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
 		if (c == sctp_os_timer_next) {
 			sctp_os_timer_next = TAILQ_NEXT(c, tqe);
 		}
-		TAILQ_REMOVE(&SCTP_BASE_INFO(callqueue), c, tqe);
+		TAILQ_REMOVE(SCTP_CALLOUT_BUCKET(c->c_time), c, tqe);
 		/*
 		 * part of the normal "stop a pending callout" process
 		 * is to clear the CALLOUT_ACTIVE and CALLOUT_PENDING
@@ -124,7 +131,7 @@ sctp_os_timer_start(sctp_os_timer_t *c, uint32_t to_ticks, void (*ftn) (void *),
 	c->c_flags = (SCTP_CALLOUT_ACTIVE | SCTP_CALLOUT_PENDING);
 	c->c_func = ftn;
 	c->c_time = ticks + to_ticks;
-	TAILQ_INSERT_TAIL(&SCTP_BASE_INFO(callqueue), c, tqe);
+	TAILQ_INSERT_TAIL(SCTP_CALLOUT_BUCKET(c->c_time), c, tqe);
 	SCTP_TIMERQ_UNLOCK();
 	return (ret);
 }
@@ -145,7 +152,7 @@ sctp_os_timer_stop(sctp_os_timer_t *c)
 	if (c == sctp_os_timer_next) {
 		sctp_os_timer_next = TAILQ_NEXT(c, tqe);
 	}
-	TAILQ_REMOVE(&SCTP_BASE_INFO(callqueue), c, tqe);
+	TAILQ_REMOVE(SCTP_CALLOUT_BUCKET(c->c_time), c, tqe);
 	SCTP_TIMERQ_UNLOCK();
 	return (1);
 }
@@ -156,24 +163,30 @@ sctp_handle_tick(uint32_t elapsed_ticks)
 	sctp_os_timer_t *c;
 	void (*c_func)(void *);
 	void *c_arg;
+	uint32_t tick, buckets;
 
 	SCTP_TIMERQ_LOCK();
+	/* visit the buckets of all elapsed ticks, but each one only once */
+	tick = ticks + 1;
+	buckets = elapsed_ticks < SCTP_CALLOUT_WHEEL_SIZE ? elapsed_ticks : SCTP_CALLOUT_WHEEL_SIZE;
 	/* update our tick count */
 	ticks += elapsed_ticks;
-	c = TAILQ_FIRST(&SCTP_BASE_INFO(callqueue));
-	while (c) {
-		if (SCTP_UINT32_GE(ticks, c->c_time)) {
-			sctp_os_timer_next = TAILQ_NEXT(c, tqe);
-			TAILQ_REMOVE(&SCTP_BASE_INFO(callqueue), c, tqe);
-			c_func = c->c_func;
-			c_arg = c->c_arg;
-			c->c_flags &= ~SCTP_CALLOUT_PENDING;
-			SCTP_TIMERQ_UNLOCK();
-			c_func(c_arg);
-			SCTP_TIMERQ_LOCK();
-			c = sctp_os_timer_next;
-		} else {
-			c = TAILQ_NEXT(c, tqe);
+	for (; buckets > 0; buckets--, tick++) {
+		c = TAILQ_FIRST(SCTP_CALLOUT_BUCKET(tick));
+		while (c) {
+			if (SCTP_UINT32_GE(ticks, c->c_time)) {
+				sctp_os_timer_next = TAILQ_NEXT(c, tqe);
+				TAILQ_REMOVE(SCTP_CALLOUT_BUCKET(c->c_time), c, tqe);
+				c_func = c->c_func;
+				c_arg = c->c_arg;
+				c->c_flags &= ~SCTP_CALLOUT_PENDING;
+				SCTP_TIMERQ_UNLOCK();
+				c_func(c_arg);
+				SCTP_TIMERQ_LOCK();
+				c = sctp_os_timer_next;
+			} else {
+				c = TAILQ_NEXT(c, tqe);
+			}
 		}
 	}
 	sctp_os_timer_next = NULL;

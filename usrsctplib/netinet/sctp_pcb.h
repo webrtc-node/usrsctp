@@ -267,7 +267,7 @@ struct sctp_epinfo {
 	struct sctp_timer addr_wq_timer;
 
 #if defined(_SCTP_NEEDS_CALLOUT_) || defined(_USER_SCTP_NEEDS_CALLOUT_)
-	struct calloutlist callqueue;
+	struct calloutlist callqueue[SCTP_CALLOUT_WHEEL_SIZE];
 #endif
 };
 

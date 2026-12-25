@@ -68,6 +68,9 @@
 
 uint32_t sctp_get_tick_count(void);
 
+/* Number of buckets for pending callouts, a power of two. */
+#define SCTP_CALLOUT_WHEEL_SIZE 1024
+
 TAILQ_HEAD(calloutlist, sctp_callout);
 
 struct sctp_callout {
