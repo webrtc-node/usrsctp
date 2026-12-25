@@ -3438,8 +3438,7 @@ sctp_strike_gap_ack_chunks(struct sctp_tcb *stcb, struct sctp_association *asoc,
 				}
 			}
 		}
-		if (SCTP_TSN_GT(tp1->rec.data.tsn, asoc->this_sack_highest_gap) &&
-		                !(accum_moved && asoc->fast_retran_loss_recovery)) {
+		if (SCTP_TSN_GT(tp1->rec.data.tsn, asoc->this_sack_highest_gap)) {
 			/* we are beyond the tsn in the sack  */
 			break;
 		}
@@ -3487,10 +3486,14 @@ sctp_strike_gap_ack_chunks(struct sctp_tcb *stcb, struct sctp_association *asoc,
 		 * @@@ JRI: Check for CMT
 		 * if (accum_moved && asoc->fast_retran_loss_recovery && (sctp_cmt_on_off == 0)) {
 		 */
-		if (accum_moved && asoc->fast_retran_loss_recovery) {
+		if (accum_moved && asoc->fast_retran_loss_recovery &&
+		    !tp1->rec.data.doing_fast_retransmit) {
 			/*
 			 * Strike the TSN if in fast-recovery and cum-ack
-			 * moved.
+			 * moved. A TSN that was fast retransmitted already
+			 * is handled below, since the SACKs of one round
+			 * trip can move the cum-ack many times before the
+			 * retransmission is acknowledged.
 			 */
 			if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_FR_LOGGING_ENABLE) {
 				sctp_log_fr(biggest_tsn_newly_acked,
