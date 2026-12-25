@@ -1913,19 +1913,32 @@ sctp_timeout_handler(void *t)
 #endif
 		sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_T3, SCTP_SO_NOT_LOCKED);
 		did_output = true;
-		if ((stcb->asoc.num_send_timers_up == 0) &&
-		    (stcb->asoc.sent_queue_cnt > 0)) {
+		if (stcb->asoc.sent_queue_cnt > 0) {
 			struct sctp_tmit_chunk *chk;
+			struct sctp_nets *lnet;
 
 			/*
 			 * Safeguard. If there on some on the sent queue
 			 * somewhere but no timers running something is
 			 * wrong... so we start a timer on the first chunk
 			 * on the send queue on whatever net it is sent to.
+			 * This happens when all chunks were sent too recently
+			 * to be marked for retransmission.
+			 * Look at the timers themselves: num_send_timers_up is
+			 * too high if a timer was started again between its
+			 * expiration and this handler.
 			 */
-			TAILQ_FOREACH(chk, &stcb->asoc.sent_queue, sctp_next) {
-				if (chk->whoTo != NULL) {
+			TAILQ_FOREACH(lnet, &stcb->asoc.nets, sctp_next) {
+				if (SCTP_OS_TIMER_PENDING(&lnet->rxt_timer.timer)) {
 					break;
+				}
+			}
+			chk = NULL;
+			if (lnet == NULL) {
+				TAILQ_FOREACH(chk, &stcb->asoc.sent_queue, sctp_next) {
+					if (chk->whoTo != NULL) {
+						break;
+					}
 				}
 			}
 			if (chk != NULL) {
