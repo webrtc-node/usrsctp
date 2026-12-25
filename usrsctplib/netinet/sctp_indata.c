@@ -2621,7 +2621,9 @@ sctp_sack_check(struct sctp_tcb *stcb, int was_a_gap)
 		/*
 		 * Ok special case, in SHUTDOWN-SENT case. here we
 		 * maker sure SACK timer is off and instead send a
-		 * SHUTDOWN and a SACK
+		 * SHUTDOWN and a SACK. A SHUTDOWN does not carry a
+		 * receiver window, so without the SACK a peer which
+		 * has filled the window keeps seeing it closed.
 		 */
 		if (SCTP_OS_TIMER_PENDING(&stcb->asoc.dack_timer.timer)) {
 			sctp_timer_stop(SCTP_TIMER_TYPE_RECV,
@@ -2630,9 +2632,7 @@ sctp_sack_check(struct sctp_tcb *stcb, int was_a_gap)
 		}
 		sctp_send_shutdown(stcb,
 		                   ((stcb->asoc.alternate) ? stcb->asoc.alternate : stcb->asoc.primary_destination));
-		if (is_a_gap) {
-			sctp_send_sack(stcb, SCTP_SO_NOT_LOCKED);
-		}
+		sctp_send_sack(stcb, SCTP_SO_NOT_LOCKED);
 	} else {
 		/*
 		 * CMT DAC algorithm: increase number of packets
