@@ -10103,6 +10103,7 @@ sctp_chunk_retransmission(struct sctp_inpcb *inp,
 	int no_fragmentflg, bundle_at;
 	unsigned int mtu;
 	int error, i, one_chunk, fwd_tsn, ctl_cnt, tmr_started;
+	bool ignore_rwnd;
 	struct sctp_auth_chunk *auth = NULL;
 	uint32_t auth_offset = 0;
 	uint16_t auth_keyid;
@@ -10302,7 +10303,14 @@ sctp_chunk_retransmission(struct sctp_inpcb *inp,
 				break;
 		}
 
-		if ((asoc->peers_rwnd < mtu) && (asoc->total_flight > 0)) {
+		/*
+		 * The window of the peer only limits new data, see RFC 9260,
+		 * section 6.1. For a fast retransmission this matters: the
+		 * window can look full, because the peer holds chunks that it
+		 * could not report, and this chunk is what it waits for.
+		 */
+		ignore_rwnd = (chk->rec.data.doing_fast_retransmit != 0);
+		if (!ignore_rwnd && (asoc->peers_rwnd < mtu) && (asoc->total_flight > 0)) {
 			/* No room in peers rwnd */
 			uint32_t tsn;
 
@@ -10319,7 +10327,7 @@ sctp_chunk_retransmission(struct sctp_inpcb *inp,
 			return (1);
 		}
 	one_chunk_around:
-		if (asoc->peers_rwnd < mtu) {
+		if (!ignore_rwnd && (asoc->peers_rwnd < mtu)) {
 			one_chunk = 1;
 			if ((asoc->peers_rwnd == 0) &&
 			    (asoc->total_flight == 0)) {

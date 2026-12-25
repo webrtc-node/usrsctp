@@ -6176,7 +6176,8 @@ trigger_send:
 	    cnt_ctrl_ready ||
 	    stcb->asoc.trigger_reset ||
 	    ((un_sent > 0) &&
-	     (stcb->asoc.peers_rwnd > 0 || stcb->asoc.total_flight == 0))) {
+	     (stcb->asoc.peers_rwnd > 0 || stcb->asoc.total_flight == 0 ||
+	      stcb->asoc.sent_queue_retran_cnt > 0))) {
 		SCTPDBG(SCTP_DEBUG_INPUT3, "Calling chunk OUTPUT\n");
 		sctp_chunk_output(inp, stcb, SCTP_OUTPUT_FROM_CONTROL_PROC, SCTP_SO_NOT_LOCKED);
 		SCTPDBG(SCTP_DEBUG_INPUT3, "chunk OUTPUT returns\n");
