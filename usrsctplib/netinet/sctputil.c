@@ -2973,13 +2973,13 @@ sctp_timer_stop(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 		/*
 		 * If the timer was actually stopped, decrement reference counts
 		 * that were incremented in sctp_timer_start().
+		 * Keep ep, tcb and net: the handler of an earlier expiration can
+		 * still be about to read them, to release its own references.
 		 */
 		if (tmr->ep != NULL) {
-			tmr->ep = NULL;
 			SCTP_INP_DECR_REF(inp);
 		}
 		if (tmr->tcb != NULL) {
-			tmr->tcb = NULL;
 			atomic_subtract_int(&stcb->asoc.refcnt, 1);
 		}
 		if (tmr->net != NULL) {
@@ -2990,7 +2990,6 @@ sctp_timer_stop(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 			 * SCTP_TIMER_TYPE_ASCONF.
 			 */
 			tmr_net = tmr->net;
-			tmr->net = NULL;
 			sctp_free_remote_addr(tmr_net);
 		}
 	} else {
