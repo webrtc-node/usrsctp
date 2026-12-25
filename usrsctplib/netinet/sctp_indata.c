@@ -3015,6 +3015,49 @@ sctp_process_data(struct mbuf **mm, int iphlen, int *offset, int length,
 	return (0);
 }
 
+/*
+ * A chunk is lost if a chunk that was sent later is acknowledged. For chunks
+ * which were retransmitted, TSNs don't tell which one was sent later, so this
+ * uses the time, as RFC 8985 does for TCP.
+ */
+static void
+sctp_note_send_time(struct sctp_tcb *stcb, struct sctp_tmit_chunk *chk)
+{
+	struct sctp_association *asoc = &stcb->asoc;
+
+	if (!timercmp(&chk->sent_rcv_time, &asoc->newest_acked_send_time, >)) {
+		return;
+	}
+	if ((chk->snd_count > 1) && (chk->whoTo != NULL)) {
+		struct timeval age;
+
+		/* Too early for the retransmission, so this is for an earlier one */
+		(void)SCTP_GETTIME_TIMEVAL(&age);
+		timevalsub(&age, &chk->sent_rcv_time);
+		if (((int64_t)age.tv_sec * 1000 + age.tv_usec / 1000) <
+		    (chk->whoTo->lastsa >> SCTP_RTT_SHIFT) / 2) {
+			return;
+		}
+	}
+	asoc->newest_acked_send_time = chk->sent_rcv_time;
+}
+
+static int
+sctp_is_sent_before_acked(struct sctp_association *asoc, struct sctp_tmit_chunk *chk)
+{
+	struct timeval later;
+
+	if ((chk->whoTo == NULL) ||
+	    !timercmp(&asoc->newest_acked_send_time, &chk->sent_rcv_time, >)) {
+		return (0);
+	}
+	later = asoc->newest_acked_send_time;
+	timevalsub(&later, &chk->sent_rcv_time);
+	/* Allow for reordering by a quarter of the round trip time */
+	return (((int64_t)later.tv_sec * 1000 + later.tv_usec / 1000) >=
+	        (chk->whoTo->lastsa >> SCTP_RTT_SHIFT) / 4);
+}
+
 static int
 sctp_process_segment_range(struct sctp_tcb *stcb, struct sctp_tmit_chunk **p_tp1, uint32_t last_tsn,
 			   uint16_t frag_strt, uint16_t frag_end, int nr_sacking,
@@ -3145,6 +3188,7 @@ sctp_process_segment_range(struct sctp_tcb *stcb, struct sctp_tmit_chunk **p_tp1
 								       tp1->rec.data.tsn);
 						}
 						sctp_flight_size_decrease(tp1);
+						sctp_note_send_time(stcb, tp1);
 						if (stcb->asoc.cc_functions.sctp_cwnd_update_tsn_acknowledged) {
 							(*stcb->asoc.cc_functions.sctp_cwnd_update_tsn_acknowledged)(tp1->whoTo,
 														     tp1);
@@ -3487,10 +3531,10 @@ sctp_strike_gap_ack_chunks(struct sctp_tcb *stcb, struct sctp_association *asoc,
 		 * if (accum_moved && asoc->fast_retran_loss_recovery && (sctp_cmt_on_off == 0)) {
 		 */
 		if (accum_moved && asoc->fast_retran_loss_recovery &&
-		    !tp1->rec.data.doing_fast_retransmit) {
+		    (tp1->snd_count < 2)) {
 			/*
 			 * Strike the TSN if in fast-recovery and cum-ack
-			 * moved. A TSN that was fast retransmitted already
+			 * moved. A TSN that was retransmitted already
 			 * is handled below, since the SACKs of one round
 			 * trip can move the cum-ack many times before the
 			 * retransmission is acknowledged.
@@ -3528,13 +3572,14 @@ sctp_strike_gap_ack_chunks(struct sctp_tcb *stcb, struct sctp_association *asoc,
 					tp1->sent++;
 				}
 			}
-		} else if ((tp1->rec.data.doing_fast_retransmit) &&
+		} else if ((tp1->snd_count > 1) &&
 		           (asoc->sctp_cmt_on_off == 0)) {
 			/*
-			 * For those that have done a FR we must take
+			 * For those that were retransmitted we must take
 			 * special consideration if we strike. I.e the
 			 * biggest_newly_acked must be higher than the
-			 * sending_seq at the time we did the FR.
+			 * sending_seq at the time we did that, or a chunk
+			 * that was sent later must be acknowledged.
 			 */
 			if (
 #ifdef SCTP_FR_TO_ALTERNATE
@@ -3550,7 +3595,8 @@ sctp_strike_gap_ack_chunks(struct sctp_tcb *stcb, struct sctp_association *asoc,
 #endif
 				) {
 				if (SCTP_TSN_GE(biggest_tsn_newly_acked,
-				                tp1->rec.data.fast_retran_tsn)) {
+				                tp1->rec.data.fast_retran_tsn) ||
+				    sctp_is_sent_before_acked(asoc, tp1)) {
 					/*
 					 * Strike the TSN, since this ack is
 					 * beyond where things were when we
@@ -4128,6 +4174,7 @@ sctp_express_handle_sack(struct sctp_tcb *stcb, uint32_t cumack,
 								       tp1->rec.data.tsn);
 						}
 						sctp_flight_size_decrease(tp1);
+						sctp_note_send_time(stcb, tp1);
 						if (stcb->asoc.cc_functions.sctp_cwnd_update_tsn_acknowledged) {
 							(*stcb->asoc.cc_functions.sctp_cwnd_update_tsn_acknowledged)(tp1->whoTo,
 														     tp1);
@@ -4766,6 +4813,7 @@ sctp_handle_sack(struct mbuf *m, int offset_seg, int offset_dup,
 						}
 						sctp_flight_size_decrease(tp1);
 						sctp_total_flight_decrease(stcb, tp1);
+						sctp_note_send_time(stcb, tp1);
 						if (stcb->asoc.cc_functions.sctp_cwnd_update_tsn_acknowledged) {
 							(*stcb->asoc.cc_functions.sctp_cwnd_update_tsn_acknowledged)(tp1->whoTo,
 														     tp1);

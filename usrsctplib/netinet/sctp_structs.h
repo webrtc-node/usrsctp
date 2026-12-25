@@ -1002,6 +1002,8 @@ struct sctp_association {
 
 	uint32_t fast_recovery_tsn;
 	uint32_t sat_t3_recovery_tsn;
+	/* when the most recently sent chunk was sent that is acknowledged */
+	struct timeval newest_acked_send_time;
 	uint32_t tsn_last_delivered;
 	uint32_t tsn_of_pdapi_last_delivered;
 	uint32_t pdapi_ppid;
