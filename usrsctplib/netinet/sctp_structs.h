@@ -305,6 +305,33 @@ struct rtcc_cc {
 	uint8_t  last_inst_ind; /* Last saved inst indication */
 };
 
+struct cubic_cc {
+	/* CUBIC, sizes in bytes, see RFC 9438 */
+	struct timeval last_sack; /* time of the last SACK in congestion avoidance */
+	uint64_t elapsed;     /* time in this epoch in us, without application limited periods */
+	uint64_t increase;    /* part of the window increase below one byte, times cwnd */
+	uint64_t increase_est; /* same for w_est */
+	uint32_t w_max;       /* window before the last reduction, 0 if not known */
+	uint32_t origin;      /* window at the plateau of the curve */
+	uint32_t k;           /* time to reach the plateau in ms */
+	uint32_t w_est;       /* window of an equally aggressive Reno flow */
+	uint32_t cwnd_prior;  /* window before the last reduction */
+	uint32_t timeout_tsn; /* chunks below were sent before the last timeout */
+	uint8_t after_timeout; /* until timeout_tsn is acknowledged */
+	uint8_t in_epoch;
+	uint8_t was_limited;  /* the last SACK found the window full */
+	/* HyStart++, see RFC 9406 */
+	uint8_t slow_start;   /* SCTP_HYSTART_* */
+	uint8_t rounds;       /* rounds spent in conservative slow start */
+	uint8_t samples;      /* number of RTT samples in this round */
+	uint8_t has_sent_time;
+	struct timeval sent_time; /* when the newest acknowledged chunk was sent */
+	uint32_t round_end;   /* the round ends when this TSN is acknowledged */
+	uint32_t last_min_rtt; /* in us */
+	uint32_t min_rtt;     /* in us */
+	uint32_t base_min_rtt; /* in us */
+};
+
 struct sctp_nets {
 	TAILQ_ENTRY(sctp_nets) sctp_next;	/* next link */
 
@@ -342,6 +369,7 @@ struct sctp_nets {
 	union cc_control_data {
 		struct htcp htcp_ca; 	/* JRS - struct used in HTCP algorithm */
 		struct rtcc_cc rtcc;    /* rtcc module cc stuff  */
+		struct cubic_cc cubic;  /* CUBIC module */
 	} cc_mod;
 	int ref_count;
 

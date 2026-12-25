@@ -866,6 +866,8 @@ struct sctp_prstatus {
 #define SCTP_CC_HTCP            0x00000002
 /* RTCC Congestion Control - RFC2581 plus */
 #define SCTP_CC_RTCC            0x00000003
+/* CUBIC congestion control (RFC 9438) with HyStart++ (RFC 9406) */
+#define SCTP_CC_CUBIC           0x00000004
 
 #define SCTP_CC_OPT_RTCC_SETMODE 0x00002000
 #define SCTP_CC_OPT_USE_DCCC_EC  0x00002001

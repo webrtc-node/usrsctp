@@ -4739,7 +4739,8 @@ sctp_setopt(struct socket *so, int optname, void *optval, size_t optsize,
 		if ((av->assoc_value != SCTP_CC_RFC2581) &&
 		    (av->assoc_value != SCTP_CC_HSTCP) &&
 		    (av->assoc_value != SCTP_CC_HTCP) &&
-		    (av->assoc_value != SCTP_CC_RTCC)) {
+		    (av->assoc_value != SCTP_CC_RTCC) &&
+		    (av->assoc_value != SCTP_CC_CUBIC)) {
 			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTP_USRREQ, EINVAL);
 			error = EINVAL;
 			break;

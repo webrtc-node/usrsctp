@@ -2398,6 +2398,351 @@ sctp_htcp_cwnd_update_after_ecn_echo(struct sctp_tcb *stcb,
 	}
 }
 
+/*
+ * CUBIC congestion control (RFC 9438) with the HyStart++ slow start exit
+ * (RFC 9406).
+ */
+#define SCTP_HYSTART_OFF		0	/* the initial slow start is over */
+#define SCTP_HYSTART_SLOW_START		1
+#define SCTP_HYSTART_CONSERVATIVE	2
+#define SCTP_HYSTART_MIN_RTT_THRESH	4000	/* us */
+#define SCTP_HYSTART_MAX_RTT_THRESH	16000	/* us */
+#define SCTP_HYSTART_RTT_DIVISOR	8
+#define SCTP_HYSTART_RTT_SAMPLES	8
+#define SCTP_HYSTART_CSS_GROWTH_DIVISOR	4
+#define SCTP_HYSTART_CSS_ROUNDS		5
+/* Bounds the time from the plateau, so that its cube fits into 64 bits */
+#define SCTP_CUBIC_MAX_TIME		40000	/* ms */
+
+static uint32_t
+sctp_cubic_root(uint64_t value)
+{
+	uint64_t root = 0;
+	int bit;
+
+	for (bit = 20; bit >= 0; bit--) {
+		uint64_t next = root | ((uint64_t)1 << bit);
+
+		if (next * next * next <= value) {
+			root = next;
+		}
+	}
+	return ((uint32_t)root);
+}
+
+static void
+sctp_cubic_start_round(struct sctp_association *asoc, struct cubic_cc *ca)
+{
+	ca->last_min_rtt = ca->min_rtt;
+	ca->min_rtt = UINT32_MAX;
+	ca->samples = 0;
+	ca->round_end = asoc->sending_seq;
+}
+
+static void
+sctp_cubic_set_initial_cc_param(struct sctp_tcb *stcb, struct sctp_nets *net)
+{
+	struct cubic_cc *ca = &net->cc_mod.cubic;
+
+	sctp_set_initial_cc_param(stcb, net);
+	memset(ca, 0, sizeof(*ca));
+	ca->slow_start = SCTP_HYSTART_SLOW_START;
+	ca->min_rtt = UINT32_MAX;
+	sctp_cubic_start_round(&stcb->asoc, ca);
+}
+
+static void
+sctp_cubic_cwnd_update_tsn_acknowledged(struct sctp_nets *net, struct sctp_tmit_chunk *tp1)
+{
+	struct cubic_cc *ca = &net->cc_mod.cubic;
+
+	/* The time of a retransmitted chunk is ambiguous */
+	if ((ca->slow_start != SCTP_HYSTART_OFF) && (tp1->snd_count < 2)) {
+		ca->sent_time = tp1->sent_rcv_time;
+		ca->has_sent_time = 1;
+	}
+}
+
+/* Requires that ca->slow_start is not SCTP_HYSTART_OFF */
+static void
+sctp_cubic_hystart(struct sctp_association *asoc, struct sctp_nets *net, struct timeval *now)
+{
+	struct cubic_cc *ca = &net->cc_mod.cubic;
+
+	if (ca->has_sent_time) {
+		struct timeval rtt = *now;
+
+		ca->has_sent_time = 0;
+		timevalsub(&rtt, &ca->sent_time);
+		if ((rtt.tv_sec >= 0) && (rtt.tv_sec < 60)) {
+			ca->min_rtt = min(ca->min_rtt, (uint32_t)rtt.tv_sec * 1000000 + (uint32_t)rtt.tv_usec);
+			if (ca->samples < SCTP_HYSTART_RTT_SAMPLES) {
+				ca->samples++;
+			}
+		}
+	}
+	if (ca->samples >= SCTP_HYSTART_RTT_SAMPLES) {
+		if (ca->slow_start == SCTP_HYSTART_CONSERVATIVE) {
+			if (ca->min_rtt < ca->base_min_rtt) {
+				/* The delay did not last */
+				ca->slow_start = SCTP_HYSTART_SLOW_START;
+			}
+		} else if (ca->last_min_rtt != UINT32_MAX) {
+			uint32_t threshold;
+
+			threshold = ca->last_min_rtt / SCTP_HYSTART_RTT_DIVISOR;
+			threshold = min(max(threshold, SCTP_HYSTART_MIN_RTT_THRESH), SCTP_HYSTART_MAX_RTT_THRESH);
+			if (ca->min_rtt >= ca->last_min_rtt + threshold) {
+				/* A queue builds up */
+				ca->slow_start = SCTP_HYSTART_CONSERVATIVE;
+				ca->base_min_rtt = ca->min_rtt;
+				ca->rounds = 0;
+			}
+		}
+	}
+	if (SCTP_TSN_GE(asoc->last_acked_seq, ca->round_end)) {
+		sctp_cubic_start_round(asoc, ca);
+		if ((ca->slow_start == SCTP_HYSTART_CONSERVATIVE) &&
+		    (++ca->rounds >= SCTP_HYSTART_CSS_ROUNDS)) {
+			ca->slow_start = SCTP_HYSTART_OFF;
+			net->ssthresh = net->cwnd;
+		}
+	}
+}
+
+static void
+sctp_cubic_congestion_avoidance(struct sctp_nets *net, struct timeval *now)
+{
+	struct cubic_cc *ca = &net->cc_mod.cubic;
+	uint64_t cwnd, target, delta, distance, time;
+	int limited;
+
+	cwnd = net->cwnd;
+	limited = (net->flight_size + net->net_ack >= net->cwnd);
+	if (!ca->in_epoch) {
+		ca->in_epoch = 1;
+		ca->elapsed = 0;
+		ca->increase = 0;
+		ca->increase_est = 0;
+		ca->w_est = net->cwnd;
+		if (net->cwnd < ca->w_max) {
+			/* K = cbrt((W_max - cwnd) / C), with C = 0.4 segments / s^3 */
+			ca->origin = ca->w_max;
+			ca->k = sctp_cubic_root((uint64_t)(ca->w_max - net->cwnd) * 2500000000ULL / net->mtu);
+		} else {
+			ca->origin = net->cwnd;
+			ca->k = 0;
+		}
+	} else if (limited && ca->was_limited) {
+		struct timeval since = *now;
+
+		timevalsub(&since, &ca->last_sack);
+		if ((since.tv_sec >= 0) && (since.tv_sec < 60)) {
+			ca->elapsed += (uint64_t)since.tv_sec * 1000000 + (uint64_t)since.tv_usec;
+		}
+	}
+	ca->last_sack = *now;
+	ca->was_limited = limited;
+	if (!limited) {
+		return;
+	}
+
+	/* W_cubic(t + RTT) = C * (t + RTT - K)^3 + W_max */
+	time = ca->elapsed / 1000 + (uint64_t)(net->lastsa >> SCTP_RTT_SHIFT);
+	distance = time < ca->k ? ca->k - time : time - ca->k;
+	if (distance > SCTP_CUBIC_MAX_TIME) {
+		distance = SCTP_CUBIC_MAX_TIME;
+	}
+	delta = 4 * (uint64_t)net->mtu * distance * distance * distance / 10000000000ULL;
+	if (time >= ca->k) {
+		target = ca->origin + delta;
+	} else {
+		target = ca->origin > delta ? ca->origin - delta : 0;
+	}
+	if (target < cwnd) {
+		target = cwnd;
+	} else if (target > cwnd + cwnd / 2) {
+		target = cwnd + cwnd / 2;
+	}
+	ca->increase += (target - cwnd) * net->net_ack;
+
+	/* Never be slower than Reno, which matters for short round trip times */
+	delta = (uint64_t)net->mtu * net->net_ack;
+	if (ca->w_est < ca->cwnd_prior) {
+		/* alpha = 3 * (1 - beta) / (1 + beta), with beta = 0.7 */
+		delta = delta * 9 / 17;
+	}
+	ca->increase_est += delta;
+	ca->w_est += (uint32_t)(ca->increase_est / cwnd);
+	ca->increase_est %= cwnd;
+
+	target = cwnd + ca->increase / cwnd;
+	ca->increase %= cwnd;
+	if (target < ca->w_est) {
+		target = ca->w_est;
+	}
+	net->cwnd = (uint32_t)min(target, UINT32_MAX);
+}
+
+static void
+sctp_cubic_cwnd_update_after_sack(struct sctp_tcb *stcb,
+                                  struct sctp_association *asoc,
+                                  int accum_moved, int reneged_all SCTP_UNUSED, int will_exit)
+{
+	struct sctp_nets *net;
+	struct timeval now;
+
+	if (stcb->asoc.use_precise_time) {
+		(void)SCTP_GETPTIME_TIMEVAL(&now);
+	} else {
+		(void)SCTP_GETTIME_TIMEVAL(&now);
+	}
+	TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
+		struct cubic_cc *ca = &net->cc_mod.cubic;
+
+		if (net->net_ack == 0) {
+			continue;
+		}
+		if (asoc->fast_retran_loss_recovery && (will_exit == 0) &&
+		    (asoc->sctp_cmt_on_off == 0)) {
+			/* No update during loss recovery */
+			return;
+		}
+		if (!accum_moved &&
+		    ((asoc->sctp_cmt_on_off == 0) || (net->new_pseudo_cumack == 0))) {
+			continue;
+		}
+		if (net->cwnd <= net->ssthresh) {
+			uint32_t incr;
+
+			if (ca->slow_start != SCTP_HYSTART_OFF) {
+				sctp_cubic_hystart(asoc, net, &now);
+			}
+			if (net->flight_size + net->net_ack < net->cwnd) {
+				continue;
+			}
+			incr = min(net->net_ack, net->mtu * SCTP_BASE_SYSCTL(sctp_L2_abc_variable));
+			if (ca->slow_start == SCTP_HYSTART_CONSERVATIVE) {
+				incr /= SCTP_HYSTART_CSS_GROWTH_DIVISOR;
+			}
+			net->cwnd += incr;
+		} else {
+			ca->slow_start = SCTP_HYSTART_OFF;
+			sctp_cubic_congestion_avoidance(net, &now);
+		}
+		sctp_enforce_cwnd_limit(asoc, net);
+	}
+}
+
+/* The congestion window was cwnd_prior before an event that requires to reduce it */
+static void
+sctp_cubic_reduce(struct sctp_association *asoc, struct sctp_nets *net, uint32_t cwnd_prior)
+{
+	struct cubic_cc *ca = &net->cc_mod.cubic;
+
+	if (cwnd_prior < ca->w_max) {
+		/* Fast convergence: leave room for a new flow */
+		ca->w_max = (uint32_t)((uint64_t)cwnd_prior * 17 / 20);
+	} else {
+		ca->w_max = cwnd_prior;
+	}
+	ca->cwnd_prior = cwnd_prior;
+	ca->in_epoch = 0;
+	ca->slow_start = SCTP_HYSTART_OFF;
+	net->ssthresh = (uint32_t)((uint64_t)cwnd_prior * 7 / 10);
+	if (net->ssthresh < 2 * net->mtu) {
+		net->ssthresh = 2 * net->mtu;
+	}
+	net->cwnd = net->ssthresh;
+	net->partial_bytes_acked = 0;
+	sctp_enforce_cwnd_limit(asoc, net);
+}
+
+/* Start again from an unknown maximum, after cwnd was set by a common function */
+static void
+sctp_cubic_reset(struct sctp_nets *net, uint32_t cwnd_prior)
+{
+	struct cubic_cc *ca = &net->cc_mod.cubic;
+
+	ca->w_max = 0;
+	ca->cwnd_prior = cwnd_prior;
+	ca->in_epoch = 0;
+	ca->slow_start = SCTP_HYSTART_OFF;
+}
+
+static void
+sctp_cubic_cwnd_update_after_fr(struct sctp_tcb *stcb,
+                                struct sctp_association *asoc)
+{
+	struct sctp_nets *net;
+	int reduce;
+
+	TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
+		struct cubic_cc *ca = &net->cc_mod.cubic;
+
+		if (!ca->after_timeout || (net->net_ack == 0)) {
+			continue;
+		}
+		if (SCTP_TSN_GT(ca->timeout_tsn, asoc->last_acked_seq + 1)) {
+			/*
+			 * The window was already reduced for the loss of these
+			 * chunks, see RFC 6582, section 4.
+			 */
+			return;
+		}
+		ca->after_timeout = 0;
+	}
+
+	/* The common function starts the loss recovery, except when it is already active */
+	reduce = (asoc->fast_retran_loss_recovery == 0) || (asoc->sctp_cmt_on_off > 0);
+	TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
+		if (reduce && (net->net_ack > 0)) {
+			net->cc_mod.cubic.cwnd_prior = net->cwnd;
+		}
+	}
+	/* Halves the window, which is then replaced */
+	sctp_cwnd_update_after_fr(stcb, asoc);
+	TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
+		if (reduce && (net->net_ack > 0)) {
+			sctp_cubic_reduce(asoc, net, net->cc_mod.cubic.cwnd_prior);
+		}
+	}
+}
+
+static void
+sctp_cubic_cwnd_update_after_timeout(struct sctp_tcb *stcb, struct sctp_nets *net)
+{
+	uint32_t cwnd_prior = net->cwnd;
+
+	sctp_cwnd_update_after_timeout(stcb, net);
+	sctp_cubic_reset(net, cwnd_prior);
+	net->cc_mod.cubic.after_timeout = 1;
+	net->cc_mod.cubic.timeout_tsn = stcb->asoc.sending_seq;
+}
+
+static void
+sctp_cubic_cwnd_update_after_ecn_echo(struct sctp_tcb *stcb, struct sctp_nets *net,
+                                      int in_window, int num_pkt_lost SCTP_UNUSED)
+{
+	if (in_window == 0) {
+		SCTP_STAT_INCR(sctps_ecnereducedcwnd);
+		sctp_cubic_reduce(&stcb->asoc, net, net->cwnd);
+	}
+}
+
+static void
+sctp_cubic_cwnd_update_after_packet_dropped(struct sctp_tcb *stcb, struct sctp_nets *net,
+                                            struct sctp_pktdrop_chunk *cp,
+                                            uint32_t *bottle_bw, uint32_t *on_queue)
+{
+	uint32_t cwnd_prior = net->cwnd;
+
+	sctp_cwnd_update_after_packet_dropped(stcb, net, cp, bottle_bw, on_queue);
+	if (net->cwnd != cwnd_prior) {
+		sctp_cubic_reset(net, cwnd_prior);
+	}
+}
+
 const struct sctp_cc_functions sctp_cc_functions[] = {
 {
 #if defined(_WIN32) && !defined(__MINGW32__)
@@ -2493,6 +2838,30 @@ const struct sctp_cc_functions sctp_cc_functions[] = {
 	.sctp_cwnd_prepare_net_for_sack = sctp_cwnd_prepare_rtcc_net_for_sack,
 	.sctp_cwnd_socket_option = sctp_cwnd_rtcc_socket_option,
 	.sctp_rtt_calculated = sctp_rtt_rtcc_calculated
+#endif
+},
+{
+#if defined(_WIN32) && !defined(__MINGW32__)
+	sctp_cubic_set_initial_cc_param,
+	sctp_cubic_cwnd_update_after_sack,
+	sctp_cwnd_update_exit_pf_common,
+	sctp_cubic_cwnd_update_after_fr,
+	sctp_cubic_cwnd_update_after_timeout,
+	sctp_cubic_cwnd_update_after_ecn_echo,
+	sctp_cubic_cwnd_update_after_packet_dropped,
+	sctp_cwnd_update_after_output,
+	NULL,
+	sctp_cubic_cwnd_update_tsn_acknowledged
+#else
+	.sctp_set_initial_cc_param = sctp_cubic_set_initial_cc_param,
+	.sctp_cwnd_update_after_sack = sctp_cubic_cwnd_update_after_sack,
+	.sctp_cwnd_update_exit_pf = sctp_cwnd_update_exit_pf_common,
+	.sctp_cwnd_update_after_fr = sctp_cubic_cwnd_update_after_fr,
+	.sctp_cwnd_update_after_timeout = sctp_cubic_cwnd_update_after_timeout,
+	.sctp_cwnd_update_after_ecn_echo = sctp_cubic_cwnd_update_after_ecn_echo,
+	.sctp_cwnd_update_after_packet_dropped = sctp_cubic_cwnd_update_after_packet_dropped,
+	.sctp_cwnd_update_after_output = sctp_cwnd_update_after_output,
+	.sctp_cwnd_update_tsn_acknowledged = sctp_cubic_cwnd_update_tsn_acknowledged
 #endif
 }
 };
