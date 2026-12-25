@@ -604,6 +604,13 @@ extern void getwintimeofday(struct timeval *tv);
 #define SCTP_DEFAULT_SECRET_LIFE_SEC 3600
 
 #define SCTP_RTO_UPPER_BOUND	(60000)	/* 60 sec in ms */
+/*
+ * A chunk that empties the send queue asks for a SACK without delay (the I bit
+ * of RFC 9260), but not more often than this, in ms.
+ */
+#define SCTP_SACK_ASK_INTERVAL	(50)
+/* longest delay of a SACK to expect from a peer that was not asked, in ms */
+#define SCTP_PEER_SACK_DELAY	(250)
 #define SCTP_RTO_LOWER_BOUND	(1000)	/* 1 sec is ms */
 #define SCTP_RTO_INITIAL	(1000)	/* 1 sec in ms */
 

@@ -7221,6 +7221,40 @@ sctp_copy_mbufchain(struct mbuf *clonechain,
 	}
 }
 
+/*
+ * No further chunk may follow the one that empties the send queue, and a peer
+ * may then keep its SACK back for up to 200 ms. With a small RTO, the chunk is
+ * retransmitted and the congestion window reduced without any loss. Ask for the
+ * SACK instead. Peers that answer each other quickly acknowledge with their own
+ * data, so this is limited to one chunk in SCTP_SACK_ASK_INTERVAL. For the
+ * others, sctp_timer_start() uses SCTP_PEER_SACK_DELAY.
+ */
+static void
+sctp_ask_for_sack(struct sctp_association *asoc, struct sctp_tmit_chunk *chk,
+                  struct timeval *now, int *now_filled)
+{
+	struct sctp_data_chunk *dchkh;
+	struct timeval elapsed;
+
+	asoc->sack_may_be_delayed = 0;
+	if ((TAILQ_NEXT(chk, sctp_next) != NULL) || (asoc->stream_queue_cnt > 0)) {
+		return;
+	}
+	if (*now_filled == 0) {
+		(void)SCTP_GETTIME_TIMEVAL(now);
+		*now_filled = 1;
+	}
+	elapsed = *now;
+	timevalsub(&elapsed, &asoc->time_last_sack_asked);
+	if ((elapsed.tv_sec == 0) && (elapsed.tv_usec < SCTP_SACK_ASK_INTERVAL * 1000)) {
+		asoc->sack_may_be_delayed = 1;
+		return;
+	}
+	asoc->time_last_sack_asked = *now;
+	dchkh = mtod(chk->data, struct sctp_data_chunk *);
+	dchkh->ch.chunk_flags |= SCTP_DATA_SACK_IMMEDIATELY;
+}
+
 static int
 sctp_med_chunk_output(struct sctp_inpcb *inp,
 		      struct sctp_tcb *stcb,
@@ -9289,6 +9323,8 @@ again_one_more_time:
 
 					dchkh = mtod(chk->data, struct sctp_data_chunk *);
 					dchkh->ch.chunk_flags |= SCTP_DATA_SACK_IMMEDIATELY;
+				} else if (SCTP_BASE_SYSCTL(sctp_enable_sack_immediately)) {
+					sctp_ask_for_sack(asoc, chk, now, now_filled);
 				}
 				if (((chk->send_size <= mtu) && (chk->send_size <= r_mtu)) ||
 				    ((chk->flags & CHUNK_FLAGS_FRAGMENT_OK) && (chk->send_size <= asoc->peers_rwnd))) {

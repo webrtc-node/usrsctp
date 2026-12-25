@@ -839,6 +839,7 @@ struct sctp_association {
 	struct timeval time_entered;	/* time we entered state */
 	struct timeval time_last_rcvd;
 	struct timeval time_last_sent;
+	struct timeval time_last_sack_asked;	/* last DATA chunk with the I bit */
 	struct timeval time_last_sat_advance;
 	struct sctp_nonpad_sndrcvinfo def_send;
 
@@ -1186,6 +1187,11 @@ struct sctp_association {
 	 * Initially this is 1 to send the first sACK immediately.
 	 */
 	uint8_t send_sack;
+	/*
+	 * The last DATA chunk emptied the send queue and did not have the I bit.
+	 * The peer may delay its SACK.
+	 */
+	uint8_t sack_may_be_delayed;
 
 	/* max burst of new packets into the network */
 	uint32_t max_burst;

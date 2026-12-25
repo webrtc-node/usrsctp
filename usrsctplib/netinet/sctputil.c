@@ -2324,6 +2324,10 @@ sctp_timer_start(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 			to_ticks = sctp_msecs_to_ticks(stcb->asoc.initial_rto);
 		} else {
 			to_ticks = sctp_msecs_to_ticks(net->RTO);
+			if ((stcb->asoc.sack_may_be_delayed != 0) &&
+			    (net->RTO < SCTP_PEER_SACK_DELAY)) {
+				to_ticks = sctp_msecs_to_ticks(SCTP_PEER_SACK_DELAY);
+			}
 		}
 		break;
 	case SCTP_TIMER_TYPE_INIT:
