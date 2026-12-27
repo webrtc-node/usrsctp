@@ -14139,7 +14139,8 @@ sctp_lower_sosend(struct socket *so,
 			amount = 1;
 		}
 		if ((SCTP_SB_LIMIT_SND(so) < (amount + inqueue_bytes + asoc->sb_send_resv)) ||
-		    (asoc->chunks_on_out_queue >= SCTP_BASE_SYSCTL(sctp_max_chunks_on_queue))) {
+		    (asoc->chunks_on_out_queue >= SCTP_BASE_SYSCTL(sctp_max_chunks_on_queue)) ||
+		    (asoc->stream_queue_cnt >= SCTP_BASE_SYSCTL(sctp_max_chunks_on_queue))) {
 			if ((sndlen > (ssize_t)SCTP_SB_LIMIT_SND(so)) &&
 			    (user_marks_eor == 0)) {
 				error = EMSGSIZE;
