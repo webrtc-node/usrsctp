@@ -10102,6 +10102,7 @@ sctp_chunk_retransmission(struct sctp_inpcb *inp,
 	struct sctp_tmit_chunk *chk, *fwd;
 	struct mbuf *m, *endofchain;
 	struct sctp_nets *net = NULL;
+	struct sctp_data_chunk *dchkh;
 	uint32_t tsns_sent = 0;
 	int no_fragmentflg, bundle_at;
 	unsigned int mtu;
@@ -10375,6 +10376,16 @@ sctp_chunk_retransmission(struct sctp_inpcb *inp,
 		if ((chk->send_size <= (mtu - dmtu)) ||
 		    (chk->flags & CHUNK_FLAGS_FRAGMENT_OK)) {
 			/* ok we will add this one */
+			if ((net->flight_size == 0) &&
+			    SCTP_BASE_SYSCTL(sctp_enable_sack_immediately)) {
+				/*
+				 * After a timeout, the window only allows this
+				 * packet, and nothing else is sent before its
+				 * SACK. So ask the peer not to delay it.
+				 */
+				dchkh = mtod(chk->data, struct sctp_data_chunk *);
+				dchkh->ch.chunk_flags |= SCTP_DATA_SACK_IMMEDIATELY;
+			}
 			if (data_auth_reqd) {
 				if (auth == NULL) {
 					m = sctp_add_auth_chunk(m,
