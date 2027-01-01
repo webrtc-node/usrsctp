@@ -2715,6 +2715,8 @@ sctp_cubic_cwnd_update_after_timeout(struct sctp_tcb *stcb, struct sctp_nets *ne
 	uint32_t cwnd_prior = net->cwnd;
 
 	sctp_cwnd_update_after_timeout(stcb, net);
+	/* RFC 9438, section 4.8: the same factor as after a fast retransmission */
+	net->ssthresh = max((uint32_t)((uint64_t)cwnd_prior * 7 / 10), 4 * net->mtu);
 	sctp_cubic_reset(net, cwnd_prior);
 	net->cc_mod.cubic.after_timeout = 1;
 	net->cc_mod.cubic.timeout_tsn = stcb->asoc.sending_seq;
