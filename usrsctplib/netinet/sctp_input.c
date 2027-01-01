@@ -4123,6 +4123,24 @@ sctp_handle_str_reset_request_tsn(struct sctp_tcb *stcb,
 	return (0);
 }
 
+/*
+ * A peer has one request outstanding, but may repeat it under a new sequence
+ * number as long as it is answered with "in progress".
+ */
+#define SCTP_MAX_WAITING_RESETS 512
+
+static int
+sctp_can_queue_stream_reset(struct sctp_association *asoc)
+{
+	struct sctp_stream_reset_list *liste;
+	int waiting = 0;
+
+	TAILQ_FOREACH(liste, &asoc->resetHead, next_resp) {
+		waiting++;
+	}
+	return (waiting < SCTP_MAX_WAITING_RESETS);
+}
+
 static void
 sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
     struct sctp_tmit_chunk *chk,
@@ -4157,6 +4175,8 @@ sctp_handle_str_reset_request_out(struct sctp_tcb *stcb,
 			/* we can do it now */
 			sctp_reset_in_stream(stcb, number_entries, req->list_of_streams);
 			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_PERFORMED;
+		} else if (!sctp_can_queue_stream_reset(asoc)) {
+			asoc->last_reset_action[0] = SCTP_STREAM_RESET_RESULT_DENIED;
 		} else {
 			/*
 			 * we must queue it up and thus wait for the TSN's
