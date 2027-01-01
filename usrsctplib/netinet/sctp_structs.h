@@ -1032,6 +1032,7 @@ struct sctp_association {
 
 	uint32_t fast_recovery_tsn;
 	uint32_t sat_t3_recovery_tsn;
+	uint32_t t3_wait;	/* if not 0, the next T3 runs for this time, in ms */
 	/* when the most recently sent chunk was sent that is acknowledged */
 	struct timeval newest_acked_send_time;
 	uint32_t tsn_last_delivered;

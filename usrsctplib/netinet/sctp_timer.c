@@ -476,6 +476,31 @@ sctp_recover_sent_list(struct sctp_tcb *stcb)
 }
 #endif
 
+/*
+ * Return the time in ms until one RTO has passed since the chunk was sent, or 0.
+ */
+static uint32_t
+sctp_time_to_timeout(struct sctp_tcb *stcb, struct sctp_nets *net,
+    struct sctp_tmit_chunk *chk, struct timeval *now)
+{
+	struct timeval age;
+	int64_t ms;
+	uint32_t rto;
+
+	if (net->RTO_measured == 0) {
+		return (0);
+	}
+	age = *now;
+	timevalsub(&age, &chk->sent_rcv_time);
+	ms = (int64_t)age.tv_sec * 1000 + age.tv_usec / 1000;
+	rto = sctp_rto_from_rtt(&stcb->asoc, net);
+	/* The timer itself can be early by one step */
+	if ((ms < 0) || (ms + SCTP_TIMER_STEP >= rto)) {
+		return (0);
+	}
+	return (rto - (uint32_t)ms);
+}
+
 static int
 sctp_mark_all_for_resend(struct sctp_tcb *stcb,
     struct sctp_nets *net,
@@ -486,15 +511,17 @@ sctp_mark_all_for_resend(struct sctp_tcb *stcb,
 {
 
 	/*
-	 * Mark all chunks (well not all) that were sent to *net for
-	 * retransmission. Move them to alt for there destination as well...
-	 * We only mark chunks that have been outstanding long enough to
-	 * have received feed-back.
+	 * Mark the chunks that were sent to *net for retransmission. Move them
+	 * to alt for there destination as well...
+	 * Chunks that have not been outstanding long enough to have received
+	 * feed-back stay in flight, but only if they leave room for a
+	 * retransmission. The congestion window is one packet now, so otherwise
+	 * nothing could be sent before the next timeout.
 	 */
 	struct sctp_tmit_chunk *chk, *nchk;
 	struct sctp_nets *lnets;
-	struct timeval now, min_wait, tv;
-	int cur_rto;
+	struct timeval now;
+	uint32_t recent;
 	int cnt_abandoned;
 	int audit_tf, num_mk, fir;
 	unsigned int cnt_mk;
@@ -507,42 +534,16 @@ sctp_mark_all_for_resend(struct sctp_tcb *stcb,
 	/* none in flight now */
 	audit_tf = 0;
 	fir = 0;
-	/*
-	 * figure out how long a data chunk must be pending before we can
-	 * mark it ..
-	 */
 	(void)SCTP_GETTIME_TIMEVAL(&now);
-	/* get cur rto in micro-seconds */
-	cur_rto = (net->lastsa >> SCTP_RTT_SHIFT) + net->lastsv;
-	cur_rto *= 1000;
-	if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_FR_LOGGING_ENABLE) {
-		sctp_log_fr(cur_rto,
-			    stcb->asoc.peers_rwnd,
-			    window_probe,
-			    SCTP_FR_T3_MARK_TIME);
-		sctp_log_fr(net->flight_size, 0, 0, SCTP_FR_CWND_REPORT);
-		sctp_log_fr(net->flight_size, net->cwnd, stcb->asoc.total_flight, SCTP_FR_CWND_REPORT);
-	}
-	tv.tv_sec = cur_rto / 1000000;
-	tv.tv_usec = cur_rto % 1000000;
-#if !(defined(__FreeBSD__) && !defined(__Userspace__))
-	timersub(&now, &tv, &min_wait);
-#else
-	min_wait = now;
-	timevalsub(&min_wait, &tv);
-#endif
-	if (min_wait.tv_sec < 0 || min_wait.tv_usec < 0) {
-		/*
-		 * if we hit here, we don't have enough seconds on the clock
-		 * to account for the RTO. We just let the lower seconds be
-		 * the bounds and don't worry about it. This may mean we
-		 * will mark a lot more than we should.
-		 */
-		min_wait.tv_sec = min_wait.tv_usec = 0;
-	}
-	if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_FR_LOGGING_ENABLE) {
-		sctp_log_fr(cur_rto, (uint32_t)now.tv_sec, now.tv_usec, SCTP_FR_T3_MARK_TIME);
-		sctp_log_fr(0, (uint32_t)min_wait.tv_sec, min_wait.tv_usec, SCTP_FR_T3_MARK_TIME);
+	recent = 0;
+	if (window_probe == 0) {
+		TAILQ_FOREACH(chk, &stcb->asoc.sent_queue, sctp_next) {
+			if ((chk->whoTo == net) &&
+			    (chk->sent < SCTP_DATAGRAM_RESEND) &&
+			    (sctp_time_to_timeout(stcb, net, chk, &now) != 0)) {
+				recent += chk->book_size;
+			}
+		}
 	}
 	/*
 	 * Our rwnd will be incorrect here since we are not adding back the
@@ -586,39 +587,10 @@ sctp_mark_all_for_resend(struct sctp_tcb *stcb,
 			 * retransmission.
 			 */
 
-			/* validate its been outstanding long enough */
-			if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_FR_LOGGING_ENABLE) {
-				sctp_log_fr(chk->rec.data.tsn,
-					    (uint32_t)chk->sent_rcv_time.tv_sec,
-					    chk->sent_rcv_time.tv_usec,
-					    SCTP_FR_T3_MARK_TIME);
-			}
-			if ((chk->sent_rcv_time.tv_sec > min_wait.tv_sec) && (window_probe == 0)) {
-				/*
-				 * we have reached a chunk that was sent
-				 * some seconds past our min.. forget it we
-				 * will find no more to send.
-				 */
-				if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_FR_LOGGING_ENABLE) {
-					sctp_log_fr(0,
-						    (uint32_t)chk->sent_rcv_time.tv_sec,
-						    chk->sent_rcv_time.tv_usec,
-						    SCTP_FR_T3_STOPPED);
-				}
+			if ((recent != 0) && (recent < net->mtu) &&
+			    (chk->sent < SCTP_DATAGRAM_RESEND) &&
+			    (sctp_time_to_timeout(stcb, net, chk, &now) != 0)) {
 				continue;
-			} else if ((chk->sent_rcv_time.tv_sec == min_wait.tv_sec) &&
-				   (window_probe == 0)) {
-				/*
-				 * we must look at the micro seconds to
-				 * know.
-				 */
-				if (chk->sent_rcv_time.tv_usec >= min_wait.tv_usec) {
-					/*
-					 * ok it was sent after our boundary
-					 * time.
-					 */
-					continue;
-				}
 			}
 			if (stcb->asoc.prsctp_supported && PR_SCTP_TTL_ENABLED(chk->flags)) {
 				/* Is it expired? */
@@ -814,6 +786,29 @@ sctp_mark_all_for_resend(struct sctp_tcb *stcb,
 	return (0);
 }
 
+/*
+ * The timer can expire before one RTO has passed since the earliest outstanding
+ * chunk was sent, because the RTT has grown since the timer was started. Return
+ * the remaining time in ms.
+ */
+static uint32_t
+sctp_t3_remaining(struct sctp_tcb *stcb, struct sctp_nets *net)
+{
+	struct sctp_tmit_chunk *chk;
+	struct timeval now;
+
+	TAILQ_FOREACH(chk, &stcb->asoc.sent_queue, sctp_next) {
+		if ((chk->whoTo == net) && (chk->sent < SCTP_DATAGRAM_ACKED)) {
+			break;
+		}
+	}
+	if ((chk == NULL) || (chk->sent == SCTP_DATAGRAM_RESEND)) {
+		return (0);
+	}
+	(void)SCTP_GETTIME_TIMEVAL(&now);
+	return (sctp_time_to_timeout(stcb, net, chk, &now));
+}
+
 int
 sctp_t3rxt_timer(struct sctp_inpcb *inp,
     struct sctp_tcb *stcb,
@@ -846,6 +841,11 @@ sctp_t3rxt_timer(struct sctp_inpcb *inp,
 	}
 
 	if (win_probe == 0) {
+		stcb->asoc.t3_wait = sctp_t3_remaining(stcb, net);
+		if (stcb->asoc.t3_wait != 0) {
+			sctp_timer_start(SCTP_TIMER_TYPE_SEND, inp, stcb, net);
+			return (0);
+		}
 		/* We don't do normal threshold management on window probes */
 		if (sctp_threshold_management(inp, stcb, net,
 		    stcb->asoc.max_send_times)) {

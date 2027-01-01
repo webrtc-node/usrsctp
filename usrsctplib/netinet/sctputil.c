@@ -2326,8 +2326,11 @@ sctp_timer_start(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 			uint32_t rto;
 
 			rto = net->RTO;
-			if ((stcb->asoc.sack_may_be_delayed != 0) &&
-			    SCTP_TSN_GE(stcb->asoc.last_acked_seq + 1, stcb->asoc.sack_delay_tsn)) {
+			if (stcb->asoc.t3_wait != 0) {
+				rto = stcb->asoc.t3_wait;
+				stcb->asoc.t3_wait = 0;
+			} else if ((stcb->asoc.sack_may_be_delayed != 0) &&
+			           SCTP_TSN_GE(stcb->asoc.last_acked_seq + 1, stcb->asoc.sack_delay_tsn)) {
 				/*
 				 * Only the last packet is outstanding. The
 				 * packets before it are acknowledged without
