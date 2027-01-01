@@ -133,6 +133,9 @@ uint32_t sctp_get_next_mtu(uint32_t);
 void
 sctp_timeout_handler(void *);
 
+uint32_t
+sctp_rto_from_rtt(struct sctp_association *, struct sctp_nets *);
+
 int
 sctp_calculate_rto(struct sctp_tcb *, struct sctp_association *,
     struct sctp_nets *, struct timeval *, int);

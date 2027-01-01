@@ -4364,13 +4364,7 @@ sctp_express_handle_sack(struct sctp_tcb *stcb, uint32_t cumack,
 					net->net_ack = 0;
 				}
 				/* restore any doubled timers */
-				net->RTO = (net->lastsa >> SCTP_RTT_SHIFT) + net->lastsv;
-				if (net->RTO < stcb->asoc.minrto) {
-					net->RTO = stcb->asoc.minrto;
-				}
-				if (net->RTO > stcb->asoc.maxrto) {
-					net->RTO = stcb->asoc.maxrto;
-				}
+				net->RTO = sctp_rto_from_rtt(asoc, net);
 			}
 		}
 		asoc->cc_functions.sctp_cwnd_update_after_sack(stcb, asoc, 1, 0, 0);
@@ -5152,13 +5146,7 @@ sctp_handle_sack(struct mbuf *m, int offset_seg, int offset_dup,
 					net->net_ack = 0;
 				}
 				/* restore any doubled timers */
-				net->RTO = (net->lastsa >> SCTP_RTT_SHIFT) + net->lastsv;
-				if (net->RTO < stcb->asoc.minrto) {
-					net->RTO = stcb->asoc.minrto;
-				}
-				if (net->RTO > stcb->asoc.maxrto) {
-					net->RTO = stcb->asoc.maxrto;
-				}
+				net->RTO = sctp_rto_from_rtt(asoc, net);
 			}
 		}
 		asoc->cc_functions.sctp_cwnd_update_after_sack(stcb, asoc, accum_moved, reneged_all, will_exit_fast_recovery);

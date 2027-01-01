@@ -611,6 +611,16 @@ extern void getwintimeofday(struct timeval *tv);
 #define SCTP_SACK_ASK_INTERVAL	(50)
 /* longest delay of a SACK to expect from a peer that was not asked, in ms */
 #define SCTP_PEER_SACK_DELAY	(250)
+/*
+ * Least time an RTO allows above the smoothed RTT, in ms. The variance of a
+ * steady RTT decays to almost nothing, but the peer may delay a SACK, and the
+ * timers of both sides can be off by SCTP_TIMER_STEP or more.
+ */
+#ifndef SCTP_RTO_MIN_MARGIN
+#define SCTP_RTO_MIN_MARGIN	(40)
+#endif
+/* A timer can expire this much too early, since ticks are counted in steps, in ms */
+#define SCTP_TIMER_STEP		(10)
 #define SCTP_RTO_LOWER_BOUND	(1000)	/* 1 sec is ms */
 #define SCTP_RTO_INITIAL	(1000)	/* 1 sec in ms */
 

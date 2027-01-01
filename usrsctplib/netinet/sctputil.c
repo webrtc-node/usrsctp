@@ -2323,11 +2323,19 @@ sctp_timer_start(int t_type, struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 		if (net->RTO == 0) {
 			to_ticks = sctp_msecs_to_ticks(stcb->asoc.initial_rto);
 		} else {
-			to_ticks = sctp_msecs_to_ticks(net->RTO);
+			uint32_t rto;
+
+			rto = net->RTO;
 			if ((stcb->asoc.sack_may_be_delayed != 0) &&
-			    (net->RTO < SCTP_PEER_SACK_DELAY)) {
-				to_ticks = sctp_msecs_to_ticks(SCTP_PEER_SACK_DELAY);
+			    SCTP_TSN_GE(stcb->asoc.last_acked_seq + 1, stcb->asoc.sack_delay_tsn)) {
+				/*
+				 * Only the last packet is outstanding. The
+				 * packets before it are acknowledged without
+				 * delay, since others follow them.
+				 */
+				rto = max(rto, (uint32_t)(net->lastsa >> SCTP_RTT_SHIFT) + SCTP_PEER_SACK_DELAY);
 			}
+			to_ticks = sctp_msecs_to_ticks(rto);
 		}
 		break;
 	case SCTP_TIMER_TYPE_INIT:
@@ -3031,6 +3039,27 @@ sctp_calculate_len(struct mbuf *m)
 }
 
 /*
+ * The RTO for the measured RTT, per C3, C6 and C7 in Section 6.3.1 of RFC 9260.
+ * The minimum RTO alone does not prevent false timeouts, since the RTT can be
+ * just below or above it. So keep a distance to the RTT, too.
+ */
+uint32_t
+sctp_rto_from_rtt(struct sctp_association *asoc, struct sctp_nets *net)
+{
+	uint32_t margin, rto;
+
+	margin = min(SCTP_RTO_MIN_MARGIN, asoc->minrto);
+	rto = (net->lastsa >> SCTP_RTT_SHIFT) + max((uint32_t)net->lastsv, margin);
+	if (rto < asoc->minrto) {
+		rto = asoc->minrto;
+	}
+	if (rto > asoc->maxrto) {
+		rto = asoc->maxrto;
+	}
+	return (rto);
+}
+
+/*
  * Given an association and starting time of the current RTT period, update
  * RTO in number of msecs. net should point to the current network.
  * Return 1, if an RTO update was performed, return 0 if no update was
@@ -3134,14 +3163,7 @@ sctp_calculate_rto(struct sctp_tcb *stcb,
 		stcb->asoc.sat_network = 0;
 		stcb->asoc.sat_network_lockout = 1;
 	}
-	/* bound it, per C6/C7 in Section 5.3.1 */
-	if (new_rto < stcb->asoc.minrto) {
-		new_rto = stcb->asoc.minrto;
-	}
-	if (new_rto > stcb->asoc.maxrto) {
-		new_rto = stcb->asoc.maxrto;
-	}
-	net->RTO = new_rto;
+	net->RTO = sctp_rto_from_rtt(asoc, net);
 	return (1);
 }
 

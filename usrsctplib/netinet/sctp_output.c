@@ -7231,7 +7231,7 @@ sctp_copy_mbufchain(struct mbuf *clonechain,
  */
 static void
 sctp_ask_for_sack(struct sctp_association *asoc, struct sctp_tmit_chunk *chk,
-                  struct timeval *now, int *now_filled)
+                  uint32_t packet_tsn, struct timeval *now, int *now_filled)
 {
 	struct sctp_data_chunk *dchkh;
 	struct timeval elapsed;
@@ -7248,6 +7248,7 @@ sctp_ask_for_sack(struct sctp_association *asoc, struct sctp_tmit_chunk *chk,
 	timevalsub(&elapsed, &asoc->time_last_sack_asked);
 	if ((elapsed.tv_sec == 0) && (elapsed.tv_usec < SCTP_SACK_ASK_INTERVAL * 1000)) {
 		asoc->sack_may_be_delayed = 1;
+		asoc->sack_delay_tsn = packet_tsn;
 		return;
 	}
 	asoc->time_last_sack_asked = *now;
@@ -9324,7 +9325,9 @@ again_one_more_time:
 					dchkh = mtod(chk->data, struct sctp_data_chunk *);
 					dchkh->ch.chunk_flags |= SCTP_DATA_SACK_IMMEDIATELY;
 				} else if (SCTP_BASE_SYSCTL(sctp_enable_sack_immediately)) {
-					sctp_ask_for_sack(asoc, chk, now, now_filled);
+					sctp_ask_for_sack(asoc, chk,
+					                  bundle_at > 0 ? data_list[0]->rec.data.tsn : chk->rec.data.tsn,
+					                  now, now_filled);
 				}
 				if (((chk->send_size <= mtu) && (chk->send_size <= r_mtu)) ||
 				    ((chk->flags & CHUNK_FLAGS_FRAGMENT_OK) && (chk->send_size <= asoc->peers_rwnd))) {

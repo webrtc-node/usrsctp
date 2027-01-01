@@ -867,6 +867,7 @@ struct sctp_association {
 	struct timeval time_entered;	/* time we entered state */
 	struct timeval time_last_rcvd;
 	struct timeval time_last_sent;
+	uint32_t sack_delay_tsn;	/* first TSN of the packet sack_may_be_delayed is about */
 	struct timeval time_last_sack_asked;	/* last DATA chunk with the I bit */
 	struct timeval time_last_sat_advance;
 	struct sctp_nonpad_sndrcvinfo def_send;
