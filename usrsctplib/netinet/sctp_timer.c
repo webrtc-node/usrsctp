@@ -409,7 +409,7 @@ static void
 sctp_backoff_on_timeout(struct sctp_tcb *stcb,
     struct sctp_nets *net,
     int win_probe,
-    int num_marked, int num_abandoned)
+    int num_marked, int num_abandoned, int again)
 {
 	if (net->RTO == 0) {
 		if (net->RTO_measured) {
@@ -424,6 +424,17 @@ sctp_backoff_on_timeout(struct sctp_tcb *stcb,
 	}
 	if ((win_probe == 0) && (num_marked || num_abandoned)) {
 		/* We don't apply penalty to window probe scenarios */
+		if (again) {
+			/*
+			 * The earliest chunk was retransmitted after a timeout
+			 * before. The window was reduced then, and the current
+			 * one says nothing about the path. So keep ssthresh,
+			 * see equation 4 in section 3.1 of RFC 5681.
+			 */
+			net->cwnd = net->mtu;
+			net->partial_bytes_acked = 0;
+			return;
+		}
 		/* JRS - Use the congestion control given in the CC module */
 		stcb->asoc.cc_functions.sctp_cwnd_update_after_timeout(stcb, net);
 	}
@@ -815,7 +826,7 @@ sctp_t3rxt_timer(struct sctp_inpcb *inp,
     struct sctp_nets *net)
 {
 	struct sctp_nets *alt;
-	int win_probe, num_mk, num_abandoned;
+	int win_probe, num_mk, num_abandoned, again;
 
 	if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_FR_LOGGING_ENABLE) {
 		sctp_log_fr(0, 0, 0, SCTP_FR_T3_TIMEOUT);
@@ -928,11 +939,16 @@ sctp_t3rxt_timer(struct sctp_inpcb *inp,
 	/*
 	 * setup the sat loss recovery that prevents satellite cwnd advance.
 	 */
+	again = (stcb->asoc.sat_t3_loss_recovery != 0) &&
+	        (stcb->asoc.last_t3_cumack == stcb->asoc.last_acked_seq);
+	if (win_probe == 0) {
+		stcb->asoc.last_t3_cumack = stcb->asoc.last_acked_seq;
+	}
 	stcb->asoc.sat_t3_loss_recovery = 1;
 	stcb->asoc.sat_t3_recovery_tsn = stcb->asoc.sending_seq;
 
 	/* Backoff the timer and cwnd */
-	sctp_backoff_on_timeout(stcb, net, win_probe, num_mk, num_abandoned);
+	sctp_backoff_on_timeout(stcb, net, win_probe, num_mk, num_abandoned, again);
 	if (((net->dest_state & SCTP_ADDR_REACHABLE) == 0) ||
 	    (net->dest_state & SCTP_ADDR_PF)) {
 		/* Move all pending over too */
@@ -1027,7 +1043,7 @@ sctp_t1init_timer(struct sctp_inpcb *inp,
 		return (1);
 	}
 	stcb->asoc.dropped_special_cnt = 0;
-	sctp_backoff_on_timeout(stcb, stcb->asoc.primary_destination, 1, 0, 0);
+	sctp_backoff_on_timeout(stcb, stcb->asoc.primary_destination, 1, 0, 0, 0);
 	if (stcb->asoc.initial_init_rto_max < net->RTO) {
 		net->RTO = stcb->asoc.initial_init_rto_max;
 	}
@@ -1095,7 +1111,7 @@ sctp_cookie_timer(struct sctp_inpcb *inp,
 	 * and select an alternate
 	 */
 	stcb->asoc.dropped_special_cnt = 0;
-	sctp_backoff_on_timeout(stcb, cookie->whoTo, 1, 0, 0);
+	sctp_backoff_on_timeout(stcb, cookie->whoTo, 1, 0, 0, 0);
 	alt = sctp_find_alternate_net(stcb, cookie->whoTo, 0);
 	if (alt != cookie->whoTo) {
 		sctp_free_remote_addr(cookie->whoTo);
@@ -1140,7 +1156,7 @@ sctp_strreset_timer(struct sctp_inpcb *inp, struct sctp_tcb *stcb)
 	 * Cleared threshold management, now lets backoff the address
 	 * and select an alternate
 	 */
-	sctp_backoff_on_timeout(stcb, net, 1, 0, 0);
+	sctp_backoff_on_timeout(stcb, net, 1, 0, 0, 0);
 	alt = sctp_find_alternate_net(stcb, net, 0);
 	strrst->whoTo = alt;
 	atomic_add_int(&alt->ref_count, 1);
@@ -1222,7 +1238,7 @@ sctp_asconf_timer(struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 		 * cleared threshold management, so now backoff the net and
 		 * select an alternate
 		 */
-		sctp_backoff_on_timeout(stcb, net, 1, 0, 0);
+		sctp_backoff_on_timeout(stcb, net, 1, 0, 0, 0);
 		alt = sctp_find_alternate_net(stcb, net, 0);
 		if (asconf->whoTo != alt) {
 			asconf->whoTo = alt;
@@ -1309,7 +1325,7 @@ sctp_shutdown_timer(struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 		/* Assoc is over */
 		return (1);
 	}
-	sctp_backoff_on_timeout(stcb, net, 1, 0, 0);
+	sctp_backoff_on_timeout(stcb, net, 1, 0, 0, 0);
 	/* second select an alternative */
 	alt = sctp_find_alternate_net(stcb, net, 0);
 
@@ -1332,7 +1348,7 @@ sctp_shutdownack_timer(struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 		/* Assoc is over */
 		return (1);
 	}
-	sctp_backoff_on_timeout(stcb, net, 1, 0, 0);
+	sctp_backoff_on_timeout(stcb, net, 1, 0, 0, 0);
 	/* second select an alternative */
 	alt = sctp_find_alternate_net(stcb, net, 0);
 
@@ -1424,7 +1440,7 @@ sctp_heartbeat_timer(struct sctp_inpcb *inp, struct sctp_tcb *stcb,
 			net->ro._s_addr = NULL;
 			net->src_addr_selected = 0;
 		}
-		sctp_backoff_on_timeout(stcb, net, 1, 0, 0);
+		sctp_backoff_on_timeout(stcb, net, 1, 0, 0, 0);
 		if (sctp_threshold_management(inp, stcb, net, stcb->asoc.max_send_times)) {
 			/* Assoc is over */
 			return (1);

@@ -4371,6 +4371,10 @@ sctp_express_handle_sack(struct sctp_tcb *stcb, uint32_t cumack,
 	}
 	cumack_advanced = (asoc->last_acked_seq != cumack);
 	asoc->last_acked_seq = cumack;
+	if ((asoc->sat_t3_loss_recovery) &&
+	    SCTP_TSN_GE(asoc->last_acked_seq, asoc->sat_t3_recovery_tsn)) {
+		asoc->sat_t3_loss_recovery = 0;
+	}
 
 	if (TAILQ_EMPTY(&asoc->sent_queue)) {
 		/* nothing left in-flight */
