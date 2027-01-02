@@ -627,6 +627,8 @@ extern void getwintimeofday(struct timeval *tv);
 #endif
 /* After a loss, the limit grows by an eighth for this many bursts */
 #define SCTP_BURSTS_BEFORE_INCREASE	(4)
+/* A stream with this many small chunks in flight must share packets */
+#define SCTP_BURST_MANY_CHUNKS	(24)
 /* A path idle for longer starts with the configured burst limit again, in seconds (RFC 7661) */
 #define SCTP_BURST_LIMIT_LIFETIME	(300)
 #define SCTP_RTO_LOWER_BOUND	(1000)	/* 1 sec is ms */

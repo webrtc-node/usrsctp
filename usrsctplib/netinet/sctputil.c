@@ -3052,8 +3052,20 @@ uint32_t
 sctp_burst_limit(struct sctp_association *asoc, struct sctp_nets *net)
 {
 	struct timeval now;
+	uint32_t unsent;
 
 	if (net->burst_limit <= asoc->max_burst) {
+		return (asoc->max_burst);
+	}
+	/*
+	 * In a fast stream of small messages, a wide open window would send each
+	 * of them in a packet of its own. The configured limit makes them wait for
+	 * the window, and then share packets.
+	 */
+	unsent = asoc->total_output_queue_size - asoc->total_flight;
+	if ((unsent > 0) && (unsent < net->mtu) &&
+	    (asoc->total_flight_count >= SCTP_BURST_MANY_CHUNKS) &&
+	    (asoc->total_flight / 2 < asoc->total_flight_count * (net->mtu / 4))) {
 		return (asoc->max_burst);
 	}
 	if (net->flight_size == 0) {
