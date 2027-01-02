@@ -4371,6 +4371,7 @@ sctp_express_handle_sack(struct sctp_tcb *stcb, uint32_t cumack,
 	}
 	cumack_advanced = (asoc->last_acked_seq != cumack);
 	asoc->last_acked_seq = cumack;
+	sctp_burst_acked(asoc);
 	if ((asoc->sat_t3_loss_recovery) &&
 	    SCTP_TSN_GE(asoc->last_acked_seq, asoc->sat_t3_recovery_tsn)) {
 		asoc->sat_t3_loss_recovery = 0;
@@ -4591,6 +4592,7 @@ sctp_handle_sack(struct mbuf *m, int offset_seg, int offset_dup,
 	uint32_t send_s = 0;
 	long j;
 	int accum_moved = 0;
+	uint8_t old_recovery;
 	int will_exit_fast_recovery = 0;
 	uint32_t a_rwnd, old_rwnd;
 	int win_probe_recovery = 0;
@@ -4946,6 +4948,7 @@ sctp_handle_sack(struct mbuf *m, int offset_seg, int offset_dup,
 	/* drop the acked chunks from the sentqueue */
 	/********************************************/
 	asoc->last_acked_seq = cum_ack;
+	sctp_burst_acked(asoc);
 
 	TAILQ_FOREACH_SAFE(tp1, &asoc->sent_queue, sctp_next, tp2) {
 		if (SCTP_TSN_GT(tp1->rec.data.tsn, cum_ack)) {
@@ -5266,7 +5269,11 @@ sctp_handle_sack(struct mbuf *m, int offset_seg, int offset_dup,
 		                           biggest_tsn_newly_acked, this_sack_lowest_newack, accum_moved);
 	}
 	/* JRS - Use the congestion control given in the CC module */
+	old_recovery = asoc->fast_retran_loss_recovery;
 	asoc->cc_functions.sctp_cwnd_update_after_fr(stcb, asoc);
+	if ((old_recovery == 0) && (asoc->fast_retran_loss_recovery != 0)) {
+		sctp_burst_lost(asoc);
+	}
 
 	/* Now are we exiting loss recovery ? */
 	if (will_exit_fast_recovery) {

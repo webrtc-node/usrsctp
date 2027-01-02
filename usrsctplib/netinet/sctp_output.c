@@ -10701,6 +10701,7 @@ sctp_chunk_output(struct sctp_inpcb *inp,
 	struct sctp_nets *net;
 	int error = 0, num_out, tot_out = 0, ret = 0, reason_code;
 	unsigned int burst_cnt = 0;
+	uint32_t burst_flight, burst_tsn;
 	struct timeval now;
 	int now_filled = 0;
 	int nagle_on;
@@ -10848,11 +10849,14 @@ do_it_again:
 			 */
 			if (asoc->max_burst > 0) {
 				if (SCTP_BASE_SYSCTL(sctp_use_cwnd_based_maxburst)) {
-					if ((net->flight_size + (asoc->max_burst * net->mtu)) < net->cwnd) {
+					uint32_t burst_limit;
+
+					burst_limit = sctp_burst_limit(asoc, net);
+					if ((net->flight_size + (burst_limit * net->mtu)) < net->cwnd) {
 						/* JRS - Use the congestion control given in the congestion control module */
-						asoc->cc_functions.sctp_cwnd_update_after_output(stcb, net, asoc->max_burst);
+						asoc->cc_functions.sctp_cwnd_update_after_output(stcb, net, (int)burst_limit);
 						if (SCTP_BASE_SYSCTL(sctp_logging_level) & SCTP_LOG_MAXBURST_ENABLE) {
-							sctp_log_maxburst(stcb, net, 0, asoc->max_burst, SCTP_MAX_BURST_APPLIED);
+							sctp_log_maxburst(stcb, net, 0, burst_limit, SCTP_MAX_BURST_APPLIED);
 						}
 						SCTP_STAT_INCR(sctps_maxburstqueued);
 					}
@@ -10866,6 +10870,10 @@ do_it_again:
 			}
 		}
 	}
+	/* Without multihoming, the burst is on the only path */
+	net = asoc->primary_destination;
+	burst_flight = net != NULL ? net->flight_size : 0;
+	burst_tsn = sctp_next_tsn(asoc);
 	burst_cnt = 0;
 	do {
 		error = sctp_med_chunk_output(inp, stcb, asoc, &num_out,
@@ -10920,6 +10928,9 @@ do_it_again:
 	         ((asoc->max_burst == 0) ||
 		  SCTP_BASE_SYSCTL(sctp_use_cwnd_based_maxburst) ||
 		  (burst_cnt < asoc->max_burst)));
+	if (net != NULL) {
+		sctp_burst_sent(asoc, net, burst_flight, burst_tsn);
+	}
 
 	if (SCTP_BASE_SYSCTL(sctp_use_cwnd_based_maxburst) == 0) {
 		if ((asoc->max_burst > 0) && (burst_cnt >= asoc->max_burst)) {

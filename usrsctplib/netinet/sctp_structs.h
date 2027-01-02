@@ -383,6 +383,13 @@ struct sctp_nets {
 	uint32_t prev_cwnd;	/* cwnd before any processing */
 	uint32_t ecn_prev_cwnd;	/* ECN prev cwnd at first ecn_echo seen in new window */
 	uint32_t partial_bytes_acked;	/* in CA tracks when to incr a MTU */
+	/* How many packets may be sent at once, see sctp_burst_limit() */
+	uint32_t burst_limit;	/* 0 is the configured limit */
+	uint32_t burst_ssthresh;	/* above it, the limit grows slowly */
+	uint32_t burst_count;	/* bursts that arrived since it grew slowly */
+	uint32_t burst_size;	/* packets of the burst that is not acknowledged yet, or 0 */
+	uint32_t burst_first_tsn;
+	uint32_t burst_last_tsn;
 	/* tracking variables to avoid the aloc/free in sack processing */
 	unsigned int net_ack;
 	unsigned int net_ack2;

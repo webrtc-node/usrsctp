@@ -423,6 +423,7 @@ sctp_backoff_on_timeout(struct sctp_tcb *stcb,
 		net->RTO = stcb->asoc.maxrto;
 	}
 	if ((win_probe == 0) && (num_marked || num_abandoned)) {
+		sctp_burst_lost(&stcb->asoc);
 		/* We don't apply penalty to window probe scenarios */
 		if (again) {
 			/*

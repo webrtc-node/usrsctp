@@ -134,6 +134,21 @@ void
 sctp_timeout_handler(void *);
 
 uint32_t
+sctp_next_tsn(struct sctp_association *);
+
+uint32_t
+sctp_burst_limit(struct sctp_association *, struct sctp_nets *);
+
+void
+sctp_burst_sent(struct sctp_association *, struct sctp_nets *, uint32_t, uint32_t);
+
+void
+sctp_burst_acked(struct sctp_association *);
+
+void
+sctp_burst_lost(struct sctp_association *);
+
+uint32_t
 sctp_rto_from_rtt(struct sctp_association *, struct sctp_nets *);
 
 int

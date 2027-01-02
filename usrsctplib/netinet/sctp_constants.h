@@ -621,6 +621,14 @@ extern void getwintimeofday(struct timeval *tv);
 #endif
 /* A timer can expire this much too early, since ticks are counted in steps, in ms */
 #define SCTP_TIMER_STEP		(10)
+/* Most packets to send at once after earlier bursts arrived without a loss */
+#ifndef SCTP_BURST_LIMIT_MAX
+#define SCTP_BURST_LIMIT_MAX	(128)
+#endif
+/* After a loss, the limit grows by an eighth for this many bursts */
+#define SCTP_BURSTS_BEFORE_INCREASE	(4)
+/* A path idle for longer starts with the configured burst limit again, in seconds (RFC 7661) */
+#define SCTP_BURST_LIMIT_LIFETIME	(300)
 #define SCTP_RTO_LOWER_BOUND	(1000)	/* 1 sec is ms */
 #define SCTP_RTO_INITIAL	(1000)	/* 1 sec in ms */
 

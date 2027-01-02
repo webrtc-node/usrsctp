@@ -3042,6 +3042,112 @@ sctp_calculate_len(struct mbuf *m)
 }
 
 /*
+ * The burst limit cuts the congestion window of a path that was idle, so a
+ * message that fitted into the window takes several round trips again. How many
+ * packets the path takes at once is unknown at first. So each path starts with
+ * the configured limit, which grows while bursts arrive without a loss, and
+ * shrinks when one does not.
+ */
+uint32_t
+sctp_burst_limit(struct sctp_association *asoc, struct sctp_nets *net)
+{
+	struct timeval now;
+
+	if (net->burst_limit <= asoc->max_burst) {
+		return (asoc->max_burst);
+	}
+	if (net->flight_size == 0) {
+		(void)SCTP_GETTIME_TIMEVAL(&now);
+		if (now.tv_sec - net->last_sent_time.tv_sec > SCTP_BURST_LIMIT_LIFETIME) {
+			net->burst_limit = 0;
+			net->burst_ssthresh = 0;
+			net->burst_size = 0;
+			return (asoc->max_burst);
+		}
+	}
+	return (net->burst_limit);
+}
+
+/* The TSN of the next chunk to send for the first time */
+uint32_t
+sctp_next_tsn(struct sctp_association *asoc)
+{
+	struct sctp_tmit_chunk *chk;
+
+	chk = TAILQ_FIRST(&asoc->send_queue);
+	return (chk != NULL ? chk->rec.data.tsn : asoc->sending_seq);
+}
+
+/* Called with the flight size and the next TSN from before the packets were sent. */
+void
+sctp_burst_sent(struct sctp_association *asoc, struct sctp_nets *net,
+    uint32_t flight_size, uint32_t first_tsn)
+{
+	uint32_t next_tsn, size;
+
+	next_tsn = sctp_next_tsn(asoc);
+	if ((net->burst_size != 0) || (net->flight_size <= flight_size) ||
+	    (next_tsn == first_tsn)) {
+		return;
+	}
+	size = (net->flight_size - flight_size + net->mtu - 1) / net->mtu;
+	if (size >= asoc->max_burst) {
+		net->burst_size = size;
+		net->burst_first_tsn = first_tsn;
+		net->burst_last_tsn = next_tsn - 1;
+	}
+}
+
+void
+sctp_burst_acked(struct sctp_association *asoc)
+{
+	struct sctp_nets *net;
+	uint32_t limit;
+
+	TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
+		if ((net->burst_size == 0) ||
+		    SCTP_TSN_GT(net->burst_last_tsn, asoc->last_acked_seq)) {
+			continue;
+		}
+		limit = max(net->burst_limit, asoc->max_burst);
+		if ((net->burst_size >= limit) && (limit < SCTP_BURST_LIMIT_MAX)) {
+			if ((net->burst_ssthresh == 0) || (limit < net->burst_ssthresh)) {
+				limit *= 2;
+				if (net->burst_ssthresh != 0) {
+					limit = min(limit, net->burst_ssthresh);
+				}
+			} else if (++net->burst_count >= SCTP_BURSTS_BEFORE_INCREASE) {
+				net->burst_count = 0;
+				limit += max(limit / 8, 1);
+			}
+			net->burst_limit = min(limit, SCTP_BURST_LIMIT_MAX);
+		}
+		net->burst_size = 0;
+	}
+}
+
+/* Called when a loss is detected, which begins with the chunk after last_acked_seq. */
+void
+sctp_burst_lost(struct sctp_association *asoc)
+{
+	struct sctp_nets *net;
+
+	TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
+		if ((net->burst_size == 0) ||
+		    !SCTP_TSN_GE(asoc->last_acked_seq + 1, net->burst_first_tsn)) {
+			continue;
+		}
+		/* A loss at the configured limit does not tell about larger bursts */
+		if (net->burst_limit > asoc->max_burst) {
+			net->burst_limit = max(net->burst_size / 2, asoc->max_burst);
+			net->burst_ssthresh = net->burst_limit;
+			net->burst_count = 0;
+		}
+		net->burst_size = 0;
+	}
+}
+
+/*
  * The RTO for the measured RTT, per C3, C6 and C7 in Section 6.3.1 of RFC 9260.
  * The minimum RTO alone does not prevent false timeouts, since the RTT can be
  * just below or above it. So keep a distance to the RTT, too.
